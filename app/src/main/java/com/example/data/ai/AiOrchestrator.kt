@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class ActiveStreamingState(
@@ -75,13 +76,16 @@ class AiOrchestrator(
       )
 
     var finalAnswer = ""
+    var jsonRetries = 0
+    val maxJsonRetries = 2
+    val maxSteps = 6
+
     try {
-      for (step in 0 until 4) {
+      for (step in 0 until maxSteps) {
         val stepBuffer = StringBuilder()
         val result =
           when (resolvedProvider) {
             is ResolvedProvider.LocalGguf -> {
-              // Ensure model is loaded into llama.cpp
               if (!localLlamaEngine.state.value.isLoaded ||
                 localLlamaEngine.state.value.modelPath != resolvedProvider.modelPath
               ) {
@@ -99,21 +103,41 @@ class AiOrchestrator(
               }
               _streamingState.value =
                 _streamingState.value.copy(
-                  statusLabel = "Generiere lokal (${resolvedProvider.modelName})..."
+                  statusLabel =
+                    if (jsonRetries == 0) "Generiere lokal (${resolvedProvider.modelName})..."
+                    else "Wiederhole Anfrage ohne JSON (${jsonRetries}/$maxJsonRetries)...",
+                  partialText = "",
                 )
+
+              val contextTurns =
+                if (workingTurns.lastOrNull()?.role == "user") {
+                  workingTurns.drop(1).dropLast(1)
+                } else {
+                  workingTurns.drop(1)
+                }
               val flattenedHistory =
-                workingTurns.drop(1).joinToString("\n\n") { t ->
+                contextTurns.joinToString("\n\n") { t ->
                   "${t.role.uppercase()}: ${t.content}"
                 }
+              val baseTurnPrompt =
+                workingTurns.lastOrNull { it.role == "user" }?.content ?: trimmed
+              val effectiveUserPrompt =
+                if (jsonRetries == 0) {
+                  baseTurnPrompt
+                } else {
+                  "$baseTurnPrompt\n\n[WICHTIG - Versuch ${jsonRetries + 1}: Antworte jetzt ausschließlich in normalem, freundlichem Deutsch. Gib KEINEN JSON-Code aus.]"
+                }
+
               localLlamaEngine.generateStreaming(
                 systemPrompt = fullSystemPrompt,
                 contextBlock = flattenedHistory,
-                userPrompt =
-                  if (step == 0) trimmed else "Fahre basierend auf den Tool-Ergebnissen mit der deutschen Antwort fort.",
+                userPrompt = effectiveUserPrompt,
                 onDelta = { delta ->
                   stepBuffer.append(delta)
                   _streamingState.value =
-                    _streamingState.value.copy(partialText = stripToolTags(stepBuffer.toString()))
+                    _streamingState.value.copy(
+                      partialText = sanitizeStreamingPreview(stepBuffer.toString())
+                    )
                 },
               )
             }
@@ -121,17 +145,37 @@ class AiOrchestrator(
             is ResolvedProvider.Ollama -> {
               _streamingState.value =
                 _streamingState.value.copy(
-                  statusLabel = "Frage Ollama (${resolvedProvider.modelName})..."
+                  statusLabel =
+                    if (jsonRetries == 0) "Frage Ollama (${resolvedProvider.modelName})..."
+                    else "Wiederhole Anfrage ohne JSON (${jsonRetries}/$maxJsonRetries)...",
+                  partialText = "",
                 )
+              val messagesForCall =
+                if (jsonRetries == 0) {
+                  workingTurns
+                } else {
+                  workingTurns +
+                    ChatTurnInput(
+                      role = "system",
+                      content =
+                        "WICHTIG: Deine vorherige Antwort bestand nur aus JSON-Code und wurde verworfen. Wiederhole die Beantwortung der letzten Nutzeranfrage jetzt ausschließlich in normalem, verständlichem Deutsch ohne JSON-Code oder Codeblöcke.",
+                    )
+                }
+              val retryTemp =
+                if (jsonRetries == 0) settings.temperature
+                else (settings.temperature.coerceAtLeast(0.35f) + 0.2f * jsonRetries).coerceAtMost(0.95f)
+
               ollamaClient.streamChat(
                 server = resolvedProvider.server,
                 modelName = resolvedProvider.modelName,
-                messages = workingTurns,
-                temperature = settings.temperature,
+                messages = messagesForCall,
+                temperature = retryTemp,
                 onDelta = { delta ->
                   stepBuffer.append(delta)
                   _streamingState.value =
-                    _streamingState.value.copy(partialText = stripToolTags(stepBuffer.toString()))
+                    _streamingState.value.copy(
+                      partialText = sanitizeStreamingPreview(stepBuffer.toString())
+                    )
                 },
               )
             }
@@ -139,11 +183,45 @@ class AiOrchestrator(
 
         val modelOutput = result.getOrElse { err -> throw err }
         val toolCalls = parseToolCalls(modelOutput)
+
         if (toolCalls.isEmpty()) {
-          finalAnswer = stripToolTags(modelOutput).ifBlank { modelOutput.trim() }
+          // Never display pure JSON responses; retry the last prompt automatically.
+          if (isPureJsonResponse(modelOutput)) {
+            if (jsonRetries < maxJsonRetries) {
+              jsonRetries++
+              _streamingState.value =
+                _streamingState.value.copy(
+                  partialText = "",
+                  statusLabel = "JSON-Antwort verworfen – wiederhole Prompt ($jsonRetries/$maxJsonRetries)...",
+                )
+              continue
+            } else {
+              finalAnswer = ""
+              break
+            }
+          }
+
+          val cleaned = stripToolTags(modelOutput)
+          if (cleaned.isBlank() || isPureJsonResponse(cleaned)) {
+            if (jsonRetries < maxJsonRetries) {
+              jsonRetries++
+              _streamingState.value =
+                _streamingState.value.copy(
+                  partialText = "",
+                  statusLabel = "Antwort verworfen – wiederhole Prompt ($jsonRetries/$maxJsonRetries)...",
+                )
+              continue
+            }
+            finalAnswer = ""
+            break
+          }
+
+          finalAnswer = cleaned
           break
         }
 
+        // Valid <tool_call> blocks were emitted: reset JSON retry counter for the follow-up answer
+        jsonRetries = 0
         workingTurns.add(ChatTurnInput("assistant", modelOutput))
         val observations = StringBuilder()
         for ((toolName, args) in toolCalls) {
@@ -164,21 +242,25 @@ class AiOrchestrator(
         workingTurns.add(
           ChatTurnInput(
             "user",
-            "Hier sind die Ergebnisse der Data Tools:\n$observations\nFormuliere nun eine klare, präzise Antwort auf Deutsch. Rufe keine weiteren Tools auf, außer es fehlen noch Daten.",
+            "Hier sind die Ergebnisse der Data Tools:\n$observations\nFormuliere nun eine klare, präzise Antwort in normalem Deutsch ohne reinen JSON-Code. Rufe keine weiteren Tools auf, außer es fehlen noch Daten.",
           )
         )
-        finalAnswer = stripToolTags(modelOutput)
+        finalAnswer = ""
       }
 
-      if (finalAnswer.isBlank() && traces.isNotEmpty()) {
+      if (finalAnswer.isBlank() || isPureJsonResponse(finalAnswer)) {
         finalAnswer =
-          traces.joinToString("\n") { "• **${it.toolName}**: ${it.outputSummary}" }
+          if (traces.isNotEmpty()) {
+            traces.joinToString("\n") { "• **${it.toolName}**: ${it.outputSummary}" }
+          } else {
+            "Es konnte leider keine reguläre Textantwort erzeugt werden (das Modell hat nur JSON-Code geliefert). Bitte formuliere deine Frage kurz anders oder wähle unter KI & Look ein anderes Modell."
+          }
       }
 
       chatMessageDao.insert(
         ChatMessageEntity(
           role = "assistant",
-          content = finalAnswer.ifBlank { "Keine Antwort erhalten." },
+          content = finalAnswer,
           toolTracesJson = ToolTrace.listToJson(traces),
           chartSpecJson = generatedChart?.toJson(),
           providerLabel = resolvedProvider.label,
@@ -231,7 +313,6 @@ class AiOrchestrator(
         if (localReady != null) {
           ResolvedProvider.LocalGguf(localReady.id, localReady.displayName, localReady.localFilePath)
         } else if (ollamaSelected != null) {
-          // Automatic fallback to Ollama server when no local GGUF model is ready
           ResolvedProvider.Ollama(ollamaSelected, ollamaSelected.selectedModel)
         } else null
       }
@@ -250,8 +331,13 @@ class AiOrchestrator(
     """
     $userSystemPrompt
 
-    Dir stehen folgende Data Tools zur Verfügung, um lokale SQLite-Daten abzurufen, konfigurierte API-Endpunkte auszuführen und Diagramme zu erstellen.
-    Wenn du ein Tool nutzen möchtest, gib einen Block exakt in diesem Format aus:
+    WICHTIGE ANTWORTREGELN:
+    - Antworte dem Nutzer immer in natürlichem, gut verständlichem Deutsch (Fließtext oder klare Stichpunkte).
+    - Gib NIEMALS reinen JSON-Code oder rohe Tool-Objekte als Antwort an den Nutzer aus.
+    - Nutze Tools NUR dann, wenn der Nutzer ausdrücklich SQL-Daten abfragen, einen API-Endpunkt ausführen/anlegen oder ein Diagramm erstellen möchte. Bei Begrüßungen oder allgemeinen Fragen antworte direkt ohne Tools.
+    - Erfinde NIEMALS Beispiel-URLs (wie example.com) oder nicht vorhandene Endpunkte.
+
+    Nur wenn ein Tool wirklich nötig ist, gib einen Block exakt in diesem Format aus:
     <tool_call>{"name":"TOOL_NAME","arguments":{...}}</tool_call>
 
     Verfügbare Tools:
@@ -278,9 +364,63 @@ class AiOrchestrator(
     return calls
   }
 
-  private fun stripToolTags(text: String): String {
-    return text
-      .replace(Regex("<tool_call>.*?</tool_call>", setOf(RegexOption.DOT_MATCHES_ALL)), "")
-      .trim()
+  companion object {
+    internal fun stripToolTags(text: String): String {
+      return text
+        .replace(Regex("<tool_call>.*?</tool_call>", setOf(RegexOption.DOT_MATCHES_ALL)), "")
+        .trim()
+    }
+
+    internal fun sanitizeStreamingPreview(raw: String): String {
+      val withoutTools =
+        raw
+          .replace(Regex("<tool_call>.*?</tool_call>", setOf(RegexOption.DOT_MATCHES_ALL)), "")
+          .replace(Regex("<tool_call>.*$", setOf(RegexOption.DOT_MATCHES_ALL)), "")
+          .trim()
+      if (withoutTools.isEmpty()) return ""
+      val t = withoutTools.trimStart()
+      if (t.startsWith("{") || t.startsWith("[") || t.startsWith("```") || t.startsWith("<")) {
+        return ""
+      }
+      return withoutTools
+    }
+
+    private fun unwrapCodeFences(text: String): String {
+      val trimmed = text.trim()
+      val fullFence =
+        Regex("^```(?:json)?\\s*(.*?)\\s*```$", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+      return fullFence.find(trimmed)?.groupValues?.getOrNull(1)?.trim() ?: trimmed
+    }
+
+    internal fun isPureJsonResponse(raw: String): Boolean {
+      val strippedTags = stripToolTags(raw)
+      if (strippedTags.isBlank()) return false
+      val unwrapped = unwrapCodeFences(strippedTags).trim()
+      if (unwrapped.isEmpty()) return false
+
+      if ((unwrapped.startsWith("{") && unwrapped.endsWith("}")) ||
+        (unwrapped.startsWith("[") && unwrapped.endsWith("]"))
+      ) {
+        val parsedObj = runCatching { JSONObject(unwrapped) }.isSuccess
+        val parsedArr = runCatching { JSONArray(unwrapped) }.isSuccess
+        if (parsedObj || parsedArr) return true
+        if (unwrapped.contains("\":") || unwrapped.contains("\" :")) return true
+      }
+
+      if ((unwrapped.startsWith("{\"") || unwrapped.startsWith("[{")) &&
+        (unwrapped.contains("\":") || unwrapped.contains("\" :"))
+      ) {
+        return true
+      }
+
+      val fenceRegex =
+        Regex("```(?:json)?\\s*([\\[{].*?[\\]}])\\s*```", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+      if (fenceRegex.containsMatchIn(strippedTags)) {
+        val outsideFence = strippedTags.replace(fenceRegex, "").trim()
+        if (outsideFence.length < 25) return true
+      }
+
+      return false
+    }
   }
 }
