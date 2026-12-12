@@ -86,6 +86,7 @@ import com.example.data.local.AiProviderType
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.ModelDownloadStatus
 import com.example.ui.components.InteractiveChartCard
+import com.example.ui.components.MarkdownText
 import com.example.ui.theme.MonoTextStyle
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
@@ -684,10 +685,17 @@ private fun ChatMessageBubble(message: ChatMessageEntity) {
         }
 
         if (message.content.isNotBlank()) {
-          Text(
-            text = message.content,
-            style = MaterialTheme.typography.bodyLarge,
-          )
+          if (isUser) {
+            Text(
+              text = message.content,
+              style = MaterialTheme.typography.bodyLarge,
+            )
+          } else {
+            MarkdownText(
+              markdown = message.content,
+              baseStyle = MaterialTheme.typography.bodyLarge,
+            )
+          }
         }
 
         if (chartSpec != null) {
@@ -742,7 +750,10 @@ private fun StreamingAssistantCard(
         ToolTracesSection(traces = traces)
       }
       if (partialText.isNotBlank()) {
-        Text(text = partialText, style = MaterialTheme.typography.bodyLarge)
+        MarkdownText(
+          markdown = partialText,
+          baseStyle = MaterialTheme.typography.bodyLarge,
+        )
       }
       if (chartSpec != null) {
         InteractiveChartCard(spec = chartSpec, allowTypeSwitch = false)

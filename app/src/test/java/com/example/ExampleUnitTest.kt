@@ -2,6 +2,9 @@ package com.example
 
 import com.example.data.ai.AiOrchestrator
 import com.example.data.cron.CronSchedulerManager
+import com.example.ui.components.MarkdownBlock
+import com.example.ui.components.parseInlineMarkdown
+import com.example.ui.components.parseMarkdownBlocks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -38,5 +41,28 @@ class ExampleUnitTest {
     val naturalGerman = "Hallo! Wie kann ich dir heute bei deinen SQL-Tabellen oder APIs helfen?"
     assertFalse(AiOrchestrator.isPureJsonResponse(naturalGerman))
     assertEquals(naturalGerman, AiOrchestrator.sanitizeStreamingPreview(naturalGerman))
+  }
+
+  @Test
+  fun markdownParsing_handlesHeadingsListsBoldAndSnakeCase() {
+    val sample =
+      """
+      ## Übersicht
+      - **Wichtig**: Tabelle `ep_weather_data` prüfen
+      1. Erster Schritt
+      ```sql
+      SELECT * FROM ep_weather_data;
+      ```
+      """.trimIndent()
+
+    val blocks = parseMarkdownBlocks(sample)
+    assertTrue(blocks[0] is MarkdownBlock.Heading)
+    assertTrue(blocks[1] is MarkdownBlock.BulletItem)
+    assertTrue(blocks[2] is MarkdownBlock.NumberedItem)
+    assertTrue(blocks[3] is MarkdownBlock.CodeBlock)
+
+    val inline = parseInlineMarkdown("**Fett** und *kursiv* sowie ep_weather_data")
+    assertEquals("Fett und kursiv sowie ep_weather_data", inline.text)
+    assertTrue(inline.spanStyles.size >= 2)
   }
 }
