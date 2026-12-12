@@ -10,16 +10,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,8 +31,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
@@ -41,10 +44,11 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -64,10 +68,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,10 +104,69 @@ fun ChatScreen(
   val streaming by viewModel.streamingState.collectAsStateWithLifecycle()
   val status by viewModel.contextStatus.collectAsStateWithLifecycle()
 
-  var inputText by remember { mutableStateOf("") }
+  var inputField by remember { mutableStateOf(TextFieldValue("")) }
   val listState = rememberLazyListState()
+  val density = LocalDensity.current
+  val imeBottom = WindowInsets.ime.getBottom(density)
 
-  LaunchedEffect(messages.size, streaming.partialText) {
+  val slashCommands = remember {
+    listOf(
+      SlashCommand(
+        command = "/sql",
+        title = "SQL-Tabellen & Abfrage",
+        description = "Tabellen anzeigen oder direkt SQL ausführen",
+        template = "Welche SQL-Tabellen und Spalten gibt es aktuell?",
+        insertOnlyPrefix = false,
+        icon = Icons.Filled.Storage,
+      ),
+      SlashCommand(
+        command = "/api",
+        title = "API-Endpunkt abrufen",
+        description = "Gespeicherten Endpunkt ausführen und auswerten",
+        template = "Rufe meinen API-Endpunkt ab und fasse die neuen Daten zusammen.",
+        insertOnlyPrefix = false,
+        icon = Icons.Filled.Api,
+      ),
+      SlashCommand(
+        command = "/neu-api",
+        title = "Neuen API-Endpunkt per KI anlegen",
+        description = "KI erstellt Endpunkt mit URL, Headern & SQL-Tabelle",
+        template = "/neu-api Lege einen neuen API-Endpunkt an: ",
+        insertOnlyPrefix = true,
+        icon = Icons.Filled.AddCircleOutline,
+      ),
+      SlashCommand(
+        command = "/diagramm",
+        title = "Diagramm erstellen",
+        description = "Balken-, Linien- oder Donut-Chart aus SQLite bauen",
+        template = "Erstelle ein Balkendiagramm aus den neuesten Werten in der SQL-Datenbank.",
+        insertOnlyPrefix = false,
+        icon = Icons.Filled.BarChart,
+      ),
+      SlashCommand(
+        command = "/hilfe",
+        title = "Data Tools & Befehle",
+        description = "Übersicht über alle verfügbaren KI-Werkzeuge",
+        template = "Welche Data Tools und API-Endpunkte stehen mir aktuell zur Verfügung?",
+        insertOnlyPrefix = false,
+        icon = Icons.Filled.HelpOutline,
+      ),
+    )
+  }
+
+  val trimmedInput = inputField.text.trimStart()
+  val showSlashMenu =
+    trimmedInput.startsWith("/") &&
+      !trimmedInput.contains(" ") &&
+      !trimmedInput.contains("\n")
+
+  val matchingCommands =
+    remember(trimmedInput, showSlashMenu) {
+      if (!showSlashMenu) emptyList()
+      else slashCommands.filter { it.command.startsWith(trimmedInput, ignoreCase = true) }
+    }
+
+  LaunchedEffect(messages.size, streaming.partialText, imeBottom) {
     val target = (messages.size + if (streaming.isGenerating) 1 else 0) - 1
     if (target >= 0) {
       listState.animateScrollToItem(target)
@@ -117,7 +184,7 @@ fun ChatScreen(
       onClearChat = { viewModel.clearHistory() },
     )
 
-    // Message Feed / Empty Hero
+    // Message Feed / Empty Hero + Floating Slash-Command Palette
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
       if (messages.isEmpty() && !streaming.isGenerating) {
         ChatEmptyWelcome(
@@ -148,69 +215,181 @@ fun ChatScreen(
           }
         }
       }
+
+      if (showSlashMenu && matchingCommands.isNotEmpty()) {
+        SlashCommandMenu(
+          commands = matchingCommands,
+          onSelect = { cmd ->
+            val nextText = cmd.template
+            inputField = TextFieldValue(nextText, selection = TextRange(nextText.length))
+          },
+          modifier =
+            Modifier
+              .align(Alignment.BottomCenter)
+              .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+      }
     }
 
-    // Quick Data-Tool Prompt Chips + Input Bar
+    // Clean Prompt Input Bar (no cluttered static chip bar above it)
     Surface(
       tonalElevation = 3.dp,
       color = MaterialTheme.colorScheme.surface,
       modifier = Modifier.fillMaxWidth(),
     ) {
-      Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedTextField(
+          value = inputField,
+          onValueChange = { inputField = it },
+          modifier = Modifier.weight(1f).testTag("chat_prompt_input"),
+          placeholder = { Text("Nachricht oder /command eingeben...") },
+          leadingIcon = {
+            IconButton(
+              onClick = {
+                val toggled = if (inputField.text.startsWith("/")) "" else "/"
+                inputField = TextFieldValue(toggled, selection = TextRange(toggled.length))
+              },
+              modifier = Modifier.testTag("slash_command_button"),
+            ) {
+              Text(
+                text = "/",
+                style = MonoTextStyle,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+          },
+          minLines = 1,
+          maxLines = 4,
+          shape = RoundedCornerShape(18.dp),
+        )
+        FilledIconButton(
+          onClick = {
+            val raw = inputField.text.trim()
+            if (raw.isNotBlank() && !streaming.isGenerating) {
+              val resolved = resolveSlashCommandPrompt(raw, slashCommands)
+              inputField = TextFieldValue("")
+              viewModel.sendMessage(resolved)
+            }
+          },
+          enabled = inputField.text.isNotBlank() && !streaming.isGenerating,
+          modifier = Modifier.size(52.dp).testTag("chat_send_button"),
         ) {
-          AssistChip(
-            onClick = { inputText = "Welche SQL-Tabellen und Spalten gibt es aktuell?" },
-            leadingIcon = { Icon(Icons.Filled.Storage, null, Modifier.size(16.dp)) },
-            label = { Text("SQL-Tabellen") },
-          )
-          AssistChip(
-            onClick = { inputText = "Rufe meinen API-Endpunkt ab und fasse die neuen Daten zusammen." },
-            leadingIcon = { Icon(Icons.Filled.Api, null, Modifier.size(16.dp)) },
-            label = { Text("API abfragen") },
-          )
-          AssistChip(
-            onClick = {
-              inputText = "Erstelle ein Balkendiagramm aus den neuesten Werten in der SQL-Datenbank."
-            },
-            leadingIcon = { Icon(Icons.Filled.BarChart, null, Modifier.size(16.dp)) },
-            label = { Text("Diagramm bauen") },
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.Send,
+            contentDescription = "Nachricht senden",
           )
         }
+      }
+    }
+  }
+}
 
-        Spacer(modifier = Modifier.height(6.dp))
+private data class SlashCommand(
+  val command: String,
+  val title: String,
+  val description: String,
+  val template: String,
+  val insertOnlyPrefix: Boolean,
+  val icon: ImageVector,
+)
 
+private fun resolveSlashCommandPrompt(raw: String, commands: List<SlashCommand>): String {
+  if (!raw.startsWith("/")) return raw
+  val parts = raw.split(Regex("\\s+"), limit = 2)
+  val cmdToken = parts[0].lowercase()
+  val rest = parts.getOrNull(1)?.trim().orEmpty()
+
+  return when (cmdToken) {
+    "/sql" ->
+      if (rest.isBlank()) "Welche SQL-Tabellen und Spalten gibt es aktuell?"
+      else "Führe folgende SQL-Abfrage auf der lokalen Datenbank aus und erkläre das Ergebnis: $rest"
+    "/api" ->
+      if (rest.isBlank()) "Rufe meinen API-Endpunkt ab und fasse die neuen Daten zusammen."
+      else "Rufe den API-Endpunkt '$rest' ab, speichere die Daten falls konfiguriert und fasse das Ergebnis zusammen."
+    "/neu-api" ->
+      if (rest.isBlank()) "Ich möchte einen neuen API-Endpunkt anlegen. Welche URL, Methode und Bezeichnung soll ich verwenden?"
+      else "Erstelle mithilfe des Tools create_api_endpoint einen neuen API-Endpunkt basierend auf diesen Angaben und rufe ihn direkt ab: $rest"
+    "/diagramm" ->
+      if (rest.isBlank()) "Erstelle ein Balkendiagramm aus den neuesten Werten in der SQL-Datenbank."
+      else "Erstelle mithilfe des Tools create_chart ein Diagramm aus der SQL-Datenbank: $rest"
+    "/hilfe" -> "Welche Data Tools und API-Endpunkte stehen mir aktuell zur Verfügung?"
+    else -> commands.firstOrNull { it.command.equals(cmdToken, true) }?.template ?: raw
+  }
+}
+
+@Composable
+private fun SlashCommandMenu(
+  commands: List<SlashCommand>,
+  onSelect: (SlashCommand) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    shape = MaterialTheme.shapes.medium,
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    tonalElevation = 6.dp,
+    shadowElevation = 6.dp,
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .widthIn(max = 560.dp)
+        .border(
+          1.dp,
+          MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+          MaterialTheme.shapes.medium,
+        )
+        .testTag("slash_command_menu"),
+  ) {
+    Column {
+      commands.forEachIndexed { idx, cmd ->
         Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.Bottom,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .clickable { onSelect(cmd) }
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          OutlinedTextField(
-            value = inputText,
-            onValueChange = { inputText = it },
-            modifier = Modifier.weight(1f).testTag("chat_prompt_input"),
-            placeholder = { Text("Frage zu SQL-Daten, APIs oder Diagrammen...") },
-            maxLines = 4,
-            shape = RoundedCornerShape(18.dp),
+          Icon(
+            imageVector = cmd.icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
           )
-          FilledIconButton(
-            onClick = {
-              if (inputText.isNotBlank() && !streaming.isGenerating) {
-                val msg = inputText
-                inputText = ""
-                viewModel.sendMessage(msg)
-              }
-            },
-            enabled = inputText.isNotBlank() && !streaming.isGenerating,
-            modifier = Modifier.size(52.dp).testTag("chat_send_button"),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.Send,
-              contentDescription = "Nachricht senden",
+          Column(modifier = Modifier.weight(1f)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = cmd.command,
+                style = MonoTextStyle,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = cmd.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Text(
+              text = cmd.description,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
+        }
+        if (idx < commands.lastIndex) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
         }
       }
     }
@@ -346,6 +525,7 @@ private fun ChatEmptyWelcome(
     modifier =
       Modifier
         .fillMaxSize()
+        .verticalScroll(rememberScrollState())
         .padding(16.dp),
     verticalArrangement = Arrangement.Center,
     horizontalAlignment = Alignment.CenterHorizontally,

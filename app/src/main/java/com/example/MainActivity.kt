@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.Chat
@@ -156,13 +158,16 @@ private fun DataMindAppShell(appContainer: AppContainer) {
     }
   }
 
+  val density = LocalDensity.current
+  val imeVisible = WindowInsets.ime.getBottom(density) > 0
+
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useNavRail = maxWidth >= 700.dp
 
     Scaffold(
       contentWindowInsets = WindowInsets.safeDrawing,
       bottomBar = {
-        if (!useNavRail) {
+        if (!useNavRail && !imeVisible) {
           NavigationBar {
             TopDestinations.forEach { dest ->
               val selected = currentDest?.hierarchy?.any { it.route == dest.route } == true
@@ -175,7 +180,7 @@ private fun DataMindAppShell(appContainer: AppContainer) {
                     contentDescription = dest.labelDe,
                   )
                 },
-                label = { Text(dest.labelDe) },
+                alwaysShowLabel = false,
                 modifier = Modifier.testTag("nav_${dest.route}"),
               )
             }
@@ -197,7 +202,7 @@ private fun DataMindAppShell(appContainer: AppContainer) {
                     contentDescription = dest.labelDe,
                   )
                 },
-                label = { Text(dest.labelDe) },
+                alwaysShowLabel = false,
                 modifier = Modifier.testTag("nav_${dest.route}"),
               )
             }

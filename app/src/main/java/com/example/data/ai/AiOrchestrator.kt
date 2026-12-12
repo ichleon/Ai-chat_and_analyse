@@ -258,7 +258,8 @@ class AiOrchestrator(
     1. list_sql_tables -> {"name":"list_sql_tables","arguments":{}}
     2. query_sql_database -> {"name":"query_sql_database","arguments":{"sql":"SELECT ..."}}
     3. call_api_endpoint -> {"name":"call_api_endpoint","arguments":{"endpoint_name":"..."}}
-    4. create_chart -> {"name":"create_chart","arguments":{"title":"...","chart_type":"BAR|LINE|AREA|PIE","sql_query":"SELECT label, value FROM ...","label_column":"...","value_column":"..."}}
+    4. create_api_endpoint -> {"name":"create_api_endpoint","arguments":{"name":"...","url":"https://...","method":"GET","headers":[{"key":"Accept","value":"application/json"}],"save_to_sql":true,"target_table_name":"ep_...","json_root_path":"","save_mode":"APPEND","run_immediately":true}}
+    5. create_chart -> {"name":"create_chart","arguments":{"title":"...","chart_type":"BAR|LINE|AREA|PIE","sql_query":"SELECT label, value FROM ...","label_column":"...","value_column":"..."}}
 
     $envContext
     """.trimIndent()

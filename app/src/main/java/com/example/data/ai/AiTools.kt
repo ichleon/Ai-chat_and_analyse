@@ -1,8 +1,12 @@
 package com.example.data.ai
 
 import com.example.data.local.ApiEndpointDao
+import com.example.data.local.ApiEndpointEntity
 import com.example.data.local.DynamicSqlManager
+import com.example.data.local.HttpMethod
+import com.example.data.local.SaveMode
 import com.example.data.network.ApiExecutionService
+import com.example.data.network.ApiHeaderItem
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -270,6 +274,131 @@ class AiToolExecutor(
         }
       }
 
+      "create_api_endpoint" -> {
+        val name = args.optString("name", "").trim().ifBlank { "KI-Endpunkt" }
+        val url = args.optString("url", "").trim()
+        val methodStr = args.optString("method", "GET").trim().uppercase()
+        val method = runCatching { HttpMethod.valueOf(methodStr) }.getOrDefault(HttpMethod.GET)
+        val saveToSql = args.optBoolean("save_to_sql", true)
+        val rawTableName = args.optString("target_table_name", "").trim()
+        val jsonRootPath = args.optString("json_root_path", "").trim()
+        val saveModeStr = args.optString("save_mode", "APPEND").trim().uppercase()
+        val saveMode = runCatching { SaveMode.valueOf(saveModeStr) }.getOrDefault(SaveMode.APPEND)
+        val runImmediately = args.optBoolean("run_immediately", true)
+
+        val headersList = mutableListOf<ApiHeaderItem>()
+        when (val rawHeaders = args.opt("headers")) {
+          is JSONArray -> {
+            for (i in 0 until rawHeaders.length()) {
+              val hObj = rawHeaders.optJSONObject(i) ?: continue
+              val k = hObj.optString("key", "").trim()
+              val v = hObj.optString("value", "")
+              if (k.isNotBlank()) headersList.add(ApiHeaderItem(k, v, true))
+            }
+          }
+          is JSONObject -> {
+            val keys = rawHeaders.keys()
+            while (keys.hasNext()) {
+              val k = keys.next()
+              headersList.add(ApiHeaderItem(k, rawHeaders.optString(k, ""), true))
+            }
+          }
+        }
+        if (headersList.none { it.key.equals("Accept", ignoreCase = true) }) {
+          headersList.add(ApiHeaderItem("Accept", "application/json", true))
+        }
+
+        val bodyJson =
+          when (val rawBody = args.opt("body")) {
+            is JSONObject -> rawBody.toString(2)
+            is JSONArray -> rawBody.toString(2)
+            is String -> rawBody
+            else -> ""
+          }
+
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+          val elapsed = System.currentTimeMillis() - start
+          ToolExecutionOutput(
+            trace =
+              ToolTrace(
+                toolName = "create_api_endpoint",
+                inputSummary = "$method $name",
+                outputSummary = "Ungültige URL",
+                success = false,
+                durationMs = elapsed,
+              ),
+            observationText =
+              "Endpunkt konnte nicht angelegt werden: URL '$url' muss mit http:// oder https:// beginnen.",
+          )
+        } else {
+          val derivedTable =
+            if (saveToSql) sqlManager.deriveTableName(name, rawTableName) else rawTableName
+          val newEndpoint =
+            ApiEndpointEntity(
+              name = name,
+              method = method.name,
+              url = url,
+              headersJson = ApiHeaderItem.listToJson(headersList),
+              bodyJson = bodyJson,
+              saveToSql = saveToSql,
+              targetTableName = derivedTable,
+              jsonRootPath = jsonRootPath,
+              saveMode = saveMode.name,
+            )
+          val insertedId = endpointDao.insert(newEndpoint)
+          val savedEndpoint = newEndpoint.copy(id = insertedId)
+
+          val runResult =
+            if (runImmediately) {
+              apiExecutionService.executeEndpoint(savedEndpoint, triggerSource = "AI_TOOL")
+            } else null
+
+          val elapsed = System.currentTimeMillis() - start
+          val summary =
+            if (runResult != null) {
+              if (runResult.success) {
+                "Angelegt (ID=$insertedId) & HTTP ${runResult.statusCode} • ${runResult.rowsSaved} SQL-Zeilen"
+              } else {
+                "Angelegt (ID=$insertedId), Abruf-Fehler: ${runResult.errorMessage}"
+              }
+            } else {
+              "Angelegt (ID=$insertedId) → $derivedTable"
+            }
+
+          val obs =
+            buildString {
+              appendLine(
+                "API-Endpunkt '$name' (ID=$insertedId, ${method.name} $url) wurde gespeichert."
+              )
+              if (saveToSql) {
+                appendLine("SQL-Zieltabelle: $derivedTable (Modus: ${saveMode.labelDe})")
+              }
+              if (runResult != null) {
+                appendLine(
+                  "Direktabruf: HTTP ${runResult.statusCode ?: "-"} (${runResult.latencyMs} ms), ${runResult.rowsSaved} Zeilen gespeichert."
+                )
+                if (runResult.errorMessage != null) {
+                  appendLine("Abruffehler: ${runResult.errorMessage}")
+                } else {
+                  appendLine("Antwort-Auszug:\n${runResult.prettyBody.take(1500)}")
+                }
+              }
+            }
+
+          ToolExecutionOutput(
+            trace =
+              ToolTrace(
+                toolName = "create_api_endpoint",
+                inputSummary = "${method.name} $name ($url)",
+                outputSummary = summary,
+                success = runResult?.success ?: true,
+                durationMs = elapsed,
+              ),
+            observationText = obs,
+          )
+        }
+      }
+
       "create_chart" -> {
         val title = args.optString("title", "Daten-Diagramm")
         val typeStr = args.optString("chart_type", "BAR").uppercase()
@@ -359,7 +488,7 @@ class AiToolExecutor(
               success = false,
               durationMs = System.currentTimeMillis() - start,
             ),
-          observationText = "Unbekanntes Tool '$name'. Verfügbar: list_sql_tables, query_sql_database, call_api_endpoint, create_chart.",
+          observationText = "Unbekanntes Tool '$name'. Verfügbar: list_sql_tables, query_sql_database, call_api_endpoint, create_api_endpoint, create_chart.",
         )
       }
     }

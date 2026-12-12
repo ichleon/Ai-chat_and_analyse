@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,14 +26,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Api
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +50,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +64,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ApiEndpointEntity
 import com.example.data.local.HttpMethod
@@ -83,6 +90,7 @@ fun EndpointsScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
     floatingActionButton = {
       FloatingActionButton(
         onClick = {
@@ -300,7 +308,7 @@ private fun EndpointCard(
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun EndpointEditorDialog(
   initial: ApiEndpointEntity?,
@@ -343,32 +351,67 @@ private fun EndpointEditorDialog(
     )
   }
 
-  AlertDialog(
+  Dialog(
     onDismissRequest = onDismiss,
-    title = {
-      Text(if (initial == null) "Neuer API-Endpunkt" else "Endpunkt bearbeiten")
-    },
-    text = {
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Scaffold(
+      modifier = Modifier.fillMaxSize().imePadding(),
+      contentWindowInsets = WindowInsets.safeDrawing,
+      topBar = {
+        TopAppBar(
+          title = {
+            Text(
+              text = if (initial == null) "Neuer API-Endpunkt" else "Endpunkt bearbeiten",
+              style = MaterialTheme.typography.titleLarge,
+            )
+          },
+          navigationIcon = {
+            IconButton(onClick = onDismiss) {
+              Icon(Icons.Filled.Close, contentDescription = "Schließen")
+            }
+          },
+          actions = {
+            Button(
+              onClick = {
+                onSave(name, method, url, headers.toList(), body, saveToSql, tableName, jsonRoot, saveMode)
+              },
+              modifier = Modifier.padding(end = 8.dp).testTag("save_endpoint_button"),
+            ) {
+              Text("Speichern")
+            }
+          },
+        )
+      },
+    ) { innerPadding ->
       Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier =
+          Modifier
+            .fillMaxSize()
+            .padding(innerPadding)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
         OutlinedTextField(
           value = name,
           onValueChange = { name = it },
-          label = { Text("Name") },
+          label = { Text("Bezeichnung") },
+          placeholder = { Text("z. B. Wetterdaten Berlin") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("endpoint_name_input"),
         )
 
-        Text("HTTP-Methode", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          HttpMethod.entries.forEach { m ->
-            FilterChip(
-              selected = method == m,
-              onClick = { method = m },
-              label = { Text(m.label) },
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("HTTP-Methode", style = MaterialTheme.typography.labelLarge)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HttpMethod.entries.forEach { m ->
+              FilterChip(
+                selected = method == m,
+                onClick = { method = m },
+                label = { Text(m.label) },
+              )
+            }
           }
         }
 
@@ -376,127 +419,196 @@ private fun EndpointEditorDialog(
           value = url,
           onValueChange = { url = it },
           label = { Text("Endpunkt-URL") },
+          placeholder = { Text("https://api.example.com/v1/data") },
           textStyle = MonoTextStyle,
+          minLines = 2,
+          maxLines = 4,
           modifier = Modifier.fillMaxWidth().testTag("endpoint_url_input"),
         )
 
         HorizontalDivider()
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text("HTTP-Header", style = MaterialTheme.typography.titleSmall)
-          TextButton(onClick = { headers.add(ApiHeaderItem("", "", true)) }) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+          Column {
+            Text("HTTP-Header (${headers.size})", style = MaterialTheme.typography.titleMedium)
+            Text(
+              "Authorization, Content-Type oder eigene Header",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          OutlinedButton(onClick = { headers.add(ApiHeaderItem("", "", true)) }) {
+            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
             Text("Header")
           }
         }
 
-        headers.forEachIndexed { idx, h ->
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Checkbox(
-              checked = h.enabled,
-              onCheckedChange = { headers[idx] = h.copy(enabled = it) },
-            )
-            OutlinedTextField(
-              value = h.key,
-              onValueChange = { headers[idx] = h.copy(key = it) },
-              label = { Text("Key") },
-              singleLine = true,
-              textStyle = MonoTextStyle,
-              modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-              value = h.value,
-              onValueChange = { headers[idx] = h.copy(value = it) },
-              label = { Text("Wert") },
-              singleLine = true,
-              textStyle = MonoTextStyle,
-              modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { headers.removeAt(idx) }) {
-              Icon(Icons.Filled.Delete, contentDescription = "Header entfernen", modifier = Modifier.size(18.dp))
+        if (headers.isEmpty()) {
+          Text(
+            text = "Keine benutzerdefinierten Header hinzugefügt.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          headers.forEachIndexed { idx, h ->
+            Surface(
+              shape = MaterialTheme.shapes.medium,
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                    MaterialTheme.shapes.medium,
+                  ),
+            ) {
+              Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Switch(
+                      checked = h.enabled,
+                      onCheckedChange = { headers[idx] = h.copy(enabled = it) },
+                    )
+                    Text(
+                      text = if (h.enabled) "Header #${idx + 1} aktiv" else "Header #${idx + 1} deaktiviert",
+                      style = MaterialTheme.typography.labelLarge,
+                    )
+                  }
+                  IconButton(onClick = { headers.removeAt(idx) }) {
+                    Icon(
+                      Icons.Filled.Delete,
+                      contentDescription = "Header entfernen",
+                      tint = StatusError,
+                    )
+                  }
+                }
+
+                OutlinedTextField(
+                  value = h.key,
+                  onValueChange = { headers[idx] = h.copy(key = it) },
+                  label = { Text("Header-Name (Key)") },
+                  placeholder = { Text("z. B. Authorization") },
+                  singleLine = true,
+                  textStyle = MonoTextStyle,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                  value = h.value,
+                  onValueChange = { headers[idx] = h.copy(value = it) },
+                  label = { Text("Header-Wert (Value)") },
+                  placeholder = { Text("z. B. Bearer <token>") },
+                  textStyle = MonoTextStyle,
+                  minLines = 1,
+                  maxLines = 3,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+              }
             }
           }
         }
 
         if (method.supportsBody) {
+          HorizontalDivider()
           OutlinedTextField(
             value = body,
             onValueChange = { body = it },
             label = { Text("Request Body (JSON)") },
+            placeholder = { Text("{\n  \"key\": \"wert\"\n}") },
             textStyle = MonoTextStyle,
-            minLines = 3,
-            maxLines = 6,
+            minLines = 5,
+            maxLines = 12,
             modifier = Modifier.fillMaxWidth(),
           )
         }
 
         HorizontalDivider()
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+        Surface(
+          shape = MaterialTheme.shapes.medium,
+          color = MaterialTheme.colorScheme.surfaceContainer,
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                MaterialTheme.shapes.medium,
+              ),
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Antwort in SQL-DB speichern", style = MaterialTheme.typography.titleSmall)
-          }
-          Switch(checked = saveToSql, onCheckedChange = { saveToSql = it })
-        }
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                  Icons.Filled.Storage,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Antwort in SQL-Datenbank speichern", style = MaterialTheme.typography.titleSmall)
+              }
+              Switch(checked = saveToSql, onCheckedChange = { saveToSql = it })
+            }
 
-        if (saveToSql) {
-          OutlinedTextField(
-            value = tableName,
-            onValueChange = { tableName = it },
-            label = { Text("SQL-Tabellenname (optional)") },
-            placeholder = { Text("z. B. ep_sensordaten") },
-            singleLine = true,
-            textStyle = MonoTextStyle,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          OutlinedTextField(
-            value = jsonRoot,
-            onValueChange = { jsonRoot = it },
-            label = { Text("JSON-Wurzelpfad (optional)") },
-            placeholder = { Text("z. B. data.items oder leer für Root") },
-            singleLine = true,
-            textStyle = MonoTextStyle,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SaveMode.entries.forEach { sm ->
-              FilterChip(
-                selected = saveMode == sm,
-                onClick = { saveMode = sm },
-                label = { Text(sm.labelDe) },
+            if (saveToSql) {
+              OutlinedTextField(
+                value = tableName,
+                onValueChange = { tableName = it },
+                label = { Text("SQL-Tabellenname (optional)") },
+                placeholder = { Text("z. B. ep_sensordaten") },
+                singleLine = true,
+                textStyle = MonoTextStyle,
+                modifier = Modifier.fillMaxWidth(),
               )
+              OutlinedTextField(
+                value = jsonRoot,
+                onValueChange = { jsonRoot = it },
+                label = { Text("JSON-Wurzelpfad (optional)") },
+                placeholder = { Text("z. B. data.items oder leer für Root") },
+                singleLine = true,
+                textStyle = MonoTextStyle,
+                modifier = Modifier.fillMaxWidth(),
+              )
+              FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SaveMode.entries.forEach { sm ->
+                  FilterChip(
+                    selected = saveMode == sm,
+                    onClick = { saveMode = sm },
+                    label = { Text(sm.labelDe) },
+                  )
+                }
+              }
             }
           }
         }
+
+        Spacer(Modifier.height(24.dp))
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onSave(name, method, url, headers.toList(), body, saveToSql, tableName, jsonRoot, saveMode)
-        },
-        modifier = Modifier.testTag("save_endpoint_button"),
-      ) {
-        Text("Speichern")
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) { Text("Abbrechen") }
-    },
-  )
+    }
+  }
 }
 
 @Composable
