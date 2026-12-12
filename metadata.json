@@ -1,0 +1,6 @@
+{
+  "name": "DataMind Local",
+  "description": "Lokale KI-Chat-Plattform mit Data-Tools für eigene API-Endpunkte, Cronjobs, dynamische SQLite-Tabellen, Diagramme, Hugging-Face GGUF-Modelle (llama.cpp) und Ollama-Server-Fallback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
